@@ -1,0 +1,209 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         String   @default("employee") // admin | manager | employee
+  department   String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  tasks        Task[]   @relation("InitiatorTasks")
+  feedbacks    TaskFeedback[]
+  auditLogs    AuditLog[]
+}
+
+model Agent {
+  id             String   @id @default(cuid())
+  name           String
+  role           String
+  description    String
+  platform       String   // OpenClaw | Hermes | Dify | Feishu | Custom
+  status         String   @default("offline") // online | busy | offline
+  securityLevel  String   @default("S2") // S1 | S2 | S3
+  skills         String   // JSON array stored as string
+  databases      String   // JSON array stored as string
+  scope          String?
+  hot            Boolean  @default(false)
+  icon           String   @default("Cpu") // Lucide icon name
+  primaryModelId String?
+  model          AIModel? @relation(fields: [primaryModelId], references: [id])
+  tasks          Task[]
+  metrics        AgentMetric[]
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model AIModel {
+  id           String   @id @default(cuid())
+  provider     String   // anthropic | openai | google | deepseek | sedance | local
+  name         String   // claude-sonnet-4-6 | gpt-4o | gemini-2.0-flash | deepseek-chat
+  displayName  String
+  apiEndpoint  String?  // custom proxy endpoint (for OpenAI/Gemini via proxy)
+  apiKeyEnvVar String   // env var name storing API key, not the key itself
+  capabilities  String   // JSON: { code, text, logic, creative, structure } scores 0-1
+  costPerMToken Float   @default(0) // USD per 1M tokens
+  maxTokens    Int      @default(8192)
+  isActive     Boolean  @default(true)
+  agents       Agent[]
+  executions   TaskExecution[]
+  usageStats   ModelUsageStat[]
+  createdAt    DateTime @default(now())
+}
+
+model Task {
+  id          String   @id @default(cuid())
+  title       String
+  description String?
+  prompt      String?
+  status      String   @default("todo") // todo | in-progress | review | done | failed
+  priority    String   @default("medium") // low | medium | high
+  complexity  Int      @default(3) // 1-5 scale for TAMS routing
+  domainTags  String   // JSON array
+  subStatus   String?
+  initiatorId String
+  initiator   User   @relation("InitiatorTasks", fields: [initiatorId], references: [id])
+  agentId     String?
+  agent       Agent?  @relation(fields: [agentId], references: [id])
+  executions  TaskExecution[]
+  feedbacks   TaskFeedback[]
+  auditLogs   AuditLog[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  completedAt DateTime?
+
+  @@index([status, priority])
+  @@index([agentId, status])
+  @@index([initiatorId, createdAt])
+}
+
+model TaskExecution {
+  id               String    @id @default(cuid())
+  taskId           String
+  task             Task      @relation(fields: [taskId], references: [id])
+  modelId          String
+  model            AIModel   @relation(fields: [modelId], references: [id])
+  tamsScore        Float?
+  promptTokens     Int       @default(0)
+  completionTokens Int       @default(0)
+  costUsd          Float     @default(0)
+  latencyMs        Int?
+  result           String?   // JSON output
+  steps            String    // JSON array of execution steps
+  status           String    @default("running") // running | success | failed | timeout
+  errorMessage     String?
+  startedAt        DateTime  @default(now())
+  completedAt      DateTime?
+}
+
+model TaskFeedback {
+  id         String   @id @default(cuid())
+  taskId     String
+  task       Task     @relation(fields: [taskId], references: [id])
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  quality    Int      // 1-5
+  accuracy   Int      // 1-5
+  usefulness Int      // 1-5
+  comment    String?
+  createdAt  DateTime @default(now())
+}
+
+model AgentMetric {
+  id                   String   @id @default(cuid())
+  agentId              String
+  agent                Agent    @relation(fields: [agentId], references: [id])
+  timestamp            DateTime @default(now())
+  periodType           String   // hourly | daily | weekly
+
+  @@index([agentId, timestamp])
+  // VMI (Value Metabolism Index)
+  vmi                  Float    @default(0)
+  valueGenerated       Float    @default(0)
+  computeCostUsd       Float    @default(0)
+  // AEI (Autonomous Evolution Index)
+  aei                  Float    @default(0)
+  errorRecurrenceRate  Float    @default(0)
+  contextRetentionRate Float    @default(1)
+  solutionQualitySlope Float    @default(0)
+  capabilityDriftIndex Float    @default(0)
+  // Task stats
+  tasksCompleted       Int      @default(0)
+  tasksTotal           Int      @default(0)
+  successRate          Float    @default(0)
+  avgLatencyMs         Int      @default(0)
+  avgQualityScore      Float    @default(0)
+  // Composite KPI
+  compositeScore       Float    @default(0)
+  kpiGrade             String   @default("N/A")
+}
+
+model ModelUsageStat {
+  id           String   @id @default(cuid())
+  modelId      String
+  model        AIModel  @relation(fields: [modelId], references: [id])
+  date         DateTime
+  requestCount Int      @default(0)
+  totalTokens  Int      @default(0)
+  totalCostUsd Float    @default(0)
+  errorCount   Int      @default(0)
+  avgLatencyMs Int      @default(0)
+
+  @@unique([modelId, date])
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id])
+  agentId     String?
+  taskId      String?
+  task        Task?    @relation(fields: [taskId], references: [id])
+  action      String   // task.created | model.called | auth.login | config.changed | status_change
+  resource    String
+  details     String?  // JSON
+  ipAddress   String?
+  timestamp   DateTime @default(now())
+  complianceOk Boolean  @default(true)
+
+  @@index([timestamp])
+  @@index([userId, timestamp])
+}
+
+model ValueBenchmark {
+  id            String   @id @default(cuid())
+  dimension     String   // labor | efficiency | risk
+  label         String
+  value         Float
+  unit          String
+  configuredBy  String
+  effectiveDate DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model Case {
+  id                 String   @id @default(cuid())
+  title              String
+  category           String
+  description        String
+  tags               String   // JSON array
+  date               String
+  painPoints         String   // JSON array
+  solution           String
+  value              String
+  skills             String   // JSON array
+  recommendedModel   String
+  openClawConfig     String   // JSON string
+  createdAt          DateTime @default(now())
+}
